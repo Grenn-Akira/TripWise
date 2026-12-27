@@ -1,0 +1,168 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+@theme inline {
+  --color-canvas: #f6faff;
+  --color-surface: #ffffff;
+  --color-subtle: #e3f2fd;
+  --color-navy: #0a1f3d;
+  --color-ink: #0a1f3d;
+  --color-ink-muted: #475d7a;
+  --color-border-soft: #d3e4f8;
+  --color-border-strong: #90caf9;
+  --color-brand-dark: #0d47a1;
+  --color-brand-text: #1565c0;
+  --color-brand-mid: #2196f3;
+  --color-brand-light: #90caf9;
+  --color-brand-tint: #e3f2fd;
+  --font-display: var(--font-bricolage), "Bricolage Grotesque", system-ui, sans-serif;
+  --font-sans: var(--font-jakarta), "Plus Jakarta Sans", system-ui, sans-serif;
+}
+
+@layer base {
+  html {
+    background-color: #f6faff;
+    color: #0a1f3d;
+    scrollbar-gutter: stable;
+  }
+
+  body {
+    font-family: var(--font-jakarta), "Plus Jakarta Sans", system-ui, sans-serif;
+    background-color: #f6faff;
+    color: #0a1f3d;
+    min-block-size: 100dvh;
+    overflow-x: clip;
+  }
+
+  /* Explicit interaction affordance (R-39) */
+  a[href],
+  button:not(:disabled),
+  summary,
+  select:not(:disabled),
+  label[for],
+  input[type="checkbox"]:not(:disabled),
+  input[type="radio"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  select:disabled,
+  input:disabled {
+    cursor: not-allowed;
+  }
+}
+
+.font-display {
+  font-family: var(--font-bricolage), "Bricolage Grotesque", system-ui, sans-serif;
+}
+
+/* Flat, crisp Figma card surface: zero blur soup (R-10, R-12) */
+.tw-card {
+  background-color: #ffffff;
+  border: 1px solid #d3e4f8;
+}
+
+/* Selective glass accent ONLY for hero form / weather orb / floating mobile dock (R-10 dose cap) */
+.tw-glass-accent {
+  background-color: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+}
+
+.tw-dock-dark {
+  background-color: rgba(10, 31, 61, 0.94);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(144, 202, 249, 0.25);
+}
+
+/* Visible keyboard focus ring (R-32) */
+:focus-visible {
+  outline: 2.5px solid #0d47a1;
+  outline-offset: 2px;
+}
+
+/* Native modal dialog backdrop & scroll containment */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background: rgba(10, 31, 61, 0.48);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Non-intrusive post-interaction validation */
+input:user-invalid,
+select:user-invalid {
+  border-color: #c62828;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* OpenStreetMap / Leaflet TripWise theme integration */
+.leaflet-container {
+  font-family: var(--font-jakarta), "Plus Jakarta Sans", system-ui, sans-serif;
+  background-color: #e6f2ff;
+  z-index: 0;
+}
+
+.tw-leaflet-tiles {
+  filter: saturate(0.88) hue-rotate(-4deg) brightness(1.02);
+}
+
+.leaflet-control-zoom {
+  border: 1px solid #d3e4f8 !important;
+  border-radius: 10px !important;
+  overflow: hidden;
+  box-shadow: 0 2px 8px rgba(10, 31, 61, 0.08) !important;
+}
+
+.leaflet-control-zoom a {
+  color: #0d47a1 !important;
+  font-weight: 700 !important;
+  background-color: #ffffff !important;
+  border-bottom-color: #e3f2fd !important;
+}
+
+.leaflet-control-zoom a:hover {
+  background-color: #e3f2fd !important;
+}
+
+.leaflet-popup-content-wrapper {
+  border-radius: 12px !important;
+  border: 1px solid #d3e4f8;
+  box-shadow: 0 8px 20px rgba(10, 31, 61, 0.14) !important;
+}
+
+.leaflet-popup-content {
+  margin: 10px 12px !important;
+  color: #0a1f3d;
+}
+
+.leaflet-control-attribution {
+  font-size: 9px !important;
+  background: rgba(255, 255, 255, 0.85) !important;
+  color: #475d7a !important;
+  padding: 1px 5px !important;
+  border-radius: 4px 0 0 0;
+}
+
+.leaflet-control-attribution a {
+  color: #0d47a1 !important;
+}
+
+.tw-map-pin {
+  background: transparent !important;
+  border: 0 !important;
+}

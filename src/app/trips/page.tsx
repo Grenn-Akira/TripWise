@@ -1,0 +1,1171 @@
+"use client";
+
+import React, { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import {
+  ArrowLeft,
+  Car,
+  Check,
+  FileText,
+  Hotel,
+  MapPin,
+  Plus,
+  Save,
+  Trash2,
+} from "lucide-react";
+import { AppShell } from "@/components/AppShell";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { SplitBillEditor } from "@/components/SplitBillEditor";
+import {
+  LocationSearchInput,
+  type LocationSelection,
+} from "@/components/LocationSearchInput";
+import { useTripWise } from "@/context/TripWiseContext";
+import {
+  CITIES,
+  FACILITY_LABELS,
+  FACILITY_OPTIONS,
+} from "@/data/mock-dataset";
+import {
+  resolveCity,
+  resolveDestinations,
+  resolveHotels,
+  resolveTransports,
+} from "@/lib/dynamic-city";
+import { formatDateRangeId, formatRupiah } from "@/lib/format";
+import {
+  createInitialSplitBill,
+  generateThreePlans,
+  recalculatePlan,
+} from "@/lib/trip-generator";
+import type { GeneratedPlan, SplitBillState, TripSearchParams } from "@/types/trip";
+
+type TripStage = "search" | "compare" | "split" | "saved";
+
+function makeDefaultParams(
+  cityId = "yogyakarta",
+  defaults?: { memberCount?: number; maxBudget?: number; facilities?: typeof FACILITY_OPTIONS[number]["key"][] },
+): TripSearchParams {
+  return {
+    cityId,
+    departureDate: "2026-12-18",
+    totalDays: 3,
+    memberCount: defaults?.memberCount ?? 4,
+    maxBudget: defaults?.maxBudget ?? 4_500_000,
+    selectedDestinationIds: resolveDestinations(cityId)
+      .slice(0, 2)
+      .map((d) => d.id),
+    requiredFacilities:
+      defaults?.facilities && defaults.facilities.length > 0
+        ? defaults.facilities
+        : ["wifi", "kulkas", "lemari", "ac", "sarapan"],
+  };
+}
+
+function resolveInitialParams(
+  currentPlanning: TripSearchParams | null,
+  defaults?: { memberCount?: number; maxBudget?: number; facilities?: typeof FACILITY_OPTIONS[number]["key"][] },
+): TripSearchParams {
+  if (typeof window !== "undefined") {
+    const sp = new URLSearchParams(window.location.search);
+    if (sp.get("new") === "1") return makeDefaultParams("yogyakarta", defaults);
+  }
+  if (currentPlanning) {
+    const cityDests = resolveDestinations(currentPlanning.cityId);
+    return {
+      ...currentPlanning,
+      selectedDestinationIds:
+        currentPlanning.selectedDestinationIds.length > 0
+          ? currentPlanning.selectedDestinationIds
+          : cityDests.slice(0, 2).map((d) => d.id),
+    };
+  }
+  return makeDefaultParams("yogyakarta", defaults);
+}
+
+function resolveInitialStage(
+  currentPlanning: TripSearchParams | null,
+  hasActiveTrip: boolean,
+): TripStage {
+  if (typeof window !== "undefined") {
+    const sp = new URLSearchParams(window.location.search);
+    if (sp.get("new") === "1") return "search";
+  }
+  if (currentPlanning) return "search";
+  if (hasActiveTrip) return "saved";
+  return "search";
+}
+
+export default function TripsPage() {
+  const { hydrated, state } = useTripWise();
+  return (
+    <AppShell>{hydrated && state.user ? <TripsWorkspace /> : null}</AppShell>
+  );
+}
+
+function TripsWorkspace() {
+  const router = useRouter();
+  const {
+    state,
+    setCurrentPlanning,
+    saveDraft,
+    loadDraft,
+    deleteDraft,
+    confirmActiveTrip,
+    switchActivePlan,
+    updateActivePlanRentals,
+    registerCustomCity,
+  } = useTripWise();
+
+  const userDefaults = {
+    memberCount: state.user?.defaultMemberCount,
+    maxBudget: state.user?.defaultBudget,
+    facilities: state.user?.defaultFacilities,
+  };
+
+  const [stage, setStage] = useState<TripStage>(() =>
+    resolveInitialStage(state.currentPlanning, Boolean(state.activeTrip)),
+  );
+  const [params, setParams] = useState<TripSearchParams>(() =>
+    resolveInitialParams(state.currentPlanning, userDefaults),
+  );
+  const [generatedPlans, setGeneratedPlans] = useState<GeneratedPlan[]>([]);
+  const [selectedPlanCode, setSelectedPlanCode] = useState<"A" | "B" | "C">("A");
+  const [mobilePlanTab, setMobilePlanTab] = useState<"A" | "B" | "C">("A");
+  const [splitBillDraft, setSplitBillDraft] = useState<SplitBillState>(() =>
+    createInitialSplitBill(
+      params.memberCount,
+      state.user?.displayName || "Aniq",
+    ),
+  );
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [deleteDraftId, setDeleteDraftId] = useState<string | null>(null);
+
+  const city = resolveCity(params.cityId);
+  const cityDestinations = useMemo(
+    () => resolveDestinations(params.cityId),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [params.cityId, state.customDestinations],
+  );
+  const cityHotels = useMemo(() => resolveHotels(params.cityId), [params.cityId]);
+  const cityTransports = useMemo(
+    () => resolveTransports(params.cityId),
+    [params.cityId],
+  );
+
+  const chosenPlan =
+    generatedPlans.find((p) => p.code === selectedPlanCode) ?? generatedPlans[0];
+
+  const notify = (msg: string) => {
+    setStatusMsg(msg);
+    setTimeout(() => setStatusMsg(null), 3200);
+  };
+
+  const handleLocationSelect = (selection: LocationSelection) => {
+    const isBuiltIn = CITIES.some((c) => c.id === selection.city.id);
+    if (!isBuiltIn) {
+      registerCustomCity(selection.city);
+    }
+    const dests = resolveDestinations(selection.city.id);
+    setParams((prev) => ({
+      ...prev,
+      cityId: selection.city.id,
+      selectedDestinationIds: dests.slice(0, 2).map((d) => d.id),
+      preferredHotelId: undefined,
+      preferredTransportId: undefined,
+    }));
+  };
+
+  const toggleDestination = (destId: string) => {
+    setParams((prev) => {
+      const exists = prev.selectedDestinationIds.includes(destId);
+      const next = exists
+        ? prev.selectedDestinationIds.filter((id) => id !== destId)
+        : [...prev.selectedDestinationIds, destId];
+      return {
+        ...prev,
+        selectedDestinationIds: next.length > 0 ? next : prev.selectedDestinationIds,
+      };
+    });
+  };
+
+  const toggleFacility = (key: (typeof FACILITY_OPTIONS)[number]["key"]) => {
+    setParams((prev) => ({
+      ...prev,
+      requiredFacilities: prev.requiredFacilities.includes(key)
+        ? prev.requiredFacilities.filter((f) => f !== key)
+        : [...prev.requiredFacilities, key],
+    }));
+  };
+
+  const handleGeneratePlans = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned: TripSearchParams = {
+      ...params,
+      totalDays: Math.max(1, Math.min(14, Number(params.totalDays) || 1)),
+      memberCount: Math.max(1, Math.min(20, Number(params.memberCount) || 1)),
+      maxBudget: Math.max(250_000, Number(params.maxBudget) || 1_000_000),
+    };
+    setParams(cleaned);
+    setCurrentPlanning(cleaned);
+    const plans = generateThreePlans(cleaned);
+    setGeneratedPlans(plans);
+    setSelectedPlanCode("A");
+    setMobilePlanTab("A");
+    setSplitBillDraft(
+      createInitialSplitBill(cleaned.memberCount, state.user?.displayName || "Aniq"),
+    );
+    setStage("compare");
+  };
+
+  const handleTogglePlanRental = (planCode: "A" | "B" | "C", destId: string) => {
+    setGeneratedPlans((prev) =>
+      prev.map((p) => {
+        if (p.code !== planCode) return p;
+        const exists = p.selectedRentalDestinationIds.includes(destId);
+        const nextRentals = exists
+          ? p.selectedRentalDestinationIds.filter((id) => id !== destId)
+          : [...p.selectedRentalDestinationIds, destId];
+        return recalculatePlan({
+          ...p,
+          selectedRentalDestinationIds: nextRentals,
+        });
+      }),
+    );
+  };
+
+  const handleSelectPlanForSplit = (code: "A" | "B" | "C") => {
+    setSelectedPlanCode(code);
+    setSplitBillDraft(
+      createInitialSplitBill(params.memberCount, state.user?.displayName || "Aniq"),
+    );
+    setStage("split");
+  };
+
+  const handleSaveDraft = () => {
+    saveDraft(params);
+    notify("Rencana berhasil disimpan ke Draft.");
+  };
+
+  const handleActivateTrip = () => {
+    if (generatedPlans.length === 0) return;
+    confirmActiveTrip(params, generatedPlans, selectedPlanCode, splitBillDraft);
+    router.push("/dashboard");
+  };
+
+  const handleStartNewTrip = () => {
+    const fresh = makeDefaultParams("yogyakarta", userDefaults);
+    setParams(fresh);
+    setCurrentPlanning(fresh);
+    setGeneratedPlans([]);
+    setStage("search");
+  };
+
+  const handleResumeDraft = (draftId: string) => {
+    const loaded = loadDraft(draftId);
+    if (loaded) {
+      setParams(loaded);
+      setStage("search");
+    }
+  };
+
+  const renderPlanCard = (plan: GeneratedPlan) => {
+    const rentalDestinations = plan.destinations.filter((d) =>
+      Boolean(d.optionalRental),
+    );
+    const isRecommended = plan.code === "A";
+
+    return (
+      <article
+        key={plan.code}
+        className={`flex flex-col justify-between rounded-[20px] border bg-white p-5 ${
+          isRecommended ? "border-brand-dark ring-1 ring-brand-dark/20" : "border-border-soft"
+        }`}
+      >
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span
+              className={`rounded-full px-3 py-1 text-[11px] font-bold ${
+                isRecommended
+                  ? "bg-brand-dark text-white"
+                  : plan.code === "B"
+                    ? "bg-[#E8F8F0] text-[#0F7B4D]"
+                    : "bg-subtle text-brand-dark"
+              }`}
+            >
+              {plan.focusLabel}
+            </span>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                plan.breakdown.isWithinBudget
+                  ? "bg-[#E8F8F0] text-[#0F7B4D]"
+                  : "bg-red-50 text-red-700"
+              }`}
+            >
+              {plan.breakdown.isWithinBudget ? "Masuk Budget" : "Melebihi Budget"}
+            </span>
+          </div>
+
+          <h2 className="font-display mt-3 text-lg font-bold text-ink">
+            {plan.title}
+          </h2>
+          <p className="mt-1 text-xs leading-relaxed text-ink-muted">
+            {plan.summary}
+          </p>
+
+          <div className="mt-4 rounded-xl bg-canvas p-3.5">
+            <p className="text-[11px] font-semibold text-ink-muted">
+              Estimasi Total Pengeluaran
+            </p>
+            <p className="font-display text-2xl font-bold text-brand-dark">
+              {formatRupiah(plan.breakdown.grandTotal)}
+            </p>
+            <p className="mt-0.5 text-xs font-medium text-ink-muted">
+              {formatRupiah(plan.breakdown.perPerson)} / orang ·{" "}
+              <strong
+                className={
+                  plan.breakdown.isWithinBudget ? "text-[#0F7B4D]" : "text-red-700"
+                }
+              >
+                {plan.breakdown.isWithinBudget ? "Sisa" : "Lebih"}{" "}
+                {formatRupiah(Math.abs(plan.breakdown.remainingBudget))}
+              </strong>
+            </p>
+          </div>
+
+          <dl className="mt-4 space-y-2 text-xs">
+            <div className="flex justify-between gap-2">
+              <dt className="text-ink-muted">
+                Hotel: {plan.hotel.name} ({plan.roomsNeeded} kmr × {plan.nights} mlm)
+              </dt>
+              <dd className="shrink-0 font-bold text-ink">
+                {formatRupiah(plan.breakdown.hotelTotal)}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-ink-muted">
+                Transport: {plan.transport.name} ({plan.armadaCount} armada)
+              </dt>
+              <dd className="shrink-0 font-bold text-ink">
+                {formatRupiah(plan.breakdown.transportTotal)}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-ink-muted">
+                Tiket Wisata ({plan.destinations.length} spot × {plan.memberCount} pax)
+              </dt>
+              <dd className="shrink-0 font-bold text-ink">
+                {formatRupiah(plan.breakdown.destinationsTotal)}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-ink-muted">
+                Estimasi Makan ({plan.totalDays} hari)
+              </dt>
+              <dd className="shrink-0 font-bold text-ink">
+                {formatRupiah(plan.breakdown.mealsTotal)}
+              </dd>
+            </div>
+            {plan.breakdown.rentalsTotal > 0 ? (
+              <div className="flex justify-between gap-2 text-brand-dark">
+                <dt className="font-semibold">Sewa Kendaraan Opsional</dt>
+                <dd className="shrink-0 font-bold">
+                  {formatRupiah(plan.breakdown.rentalsTotal)}
+                </dd>
+              </div>
+            ) : null}
+          </dl>
+
+          {rentalDestinations.length > 0 ? (
+            <div className="mt-4 space-y-2 border-t border-border-soft pt-3.5">
+              <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-brand-dark">
+                <Car className="h-3.5 w-3.5" aria-hidden="true" />
+                Sewa Kendaraan Wisata (Opsional)
+              </p>
+              {rentalDestinations.map((dest) => {
+                if (!dest.optionalRental) return null;
+                const checked = plan.selectedRentalDestinationIds.includes(dest.id);
+                const units = Math.max(
+                  1,
+                  Math.ceil(plan.memberCount / dest.optionalRental.capacity),
+                );
+                return (
+                  <label
+                    key={dest.id}
+                    className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-2.5 text-xs transition-colors ${
+                      checked
+                        ? "border-brand-mid bg-subtle/60"
+                        : "border-border-soft bg-canvas"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => handleTogglePlanRental(plan.code, dest.id)}
+                      className="mt-0.5 h-4 w-4 accent-brand-dark"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="font-bold text-ink">
+                        {dest.optionalRental.label}
+                      </p>
+                      <p className="text-[11px] text-ink-muted">
+                        {dest.shortName} · {units} {dest.optionalRental.unitLabel} (
+                        {formatRupiah(dest.optionalRental.pricePerUnit * units)})
+                      </p>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+          ) : null}
+
+          <div className="mt-4 flex flex-wrap gap-1.5">
+            {plan.hotel.facilities.map((f) => (
+              <span
+                key={f}
+                className="rounded-md bg-subtle/80 px-2 py-0.5 text-[10px] font-semibold text-brand-dark"
+              >
+                {FACILITY_LABELS[f] ?? f}
+              </span>
+            ))}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => handleSelectPlanForSplit(plan.code)}
+          className={`mt-5 inline-flex min-h-11 w-full items-center justify-center rounded-xl px-4 text-sm font-bold transition-colors ${
+            isRecommended
+              ? "bg-brand-dark text-white hover:bg-[#09367d]"
+              : "border border-brand-dark bg-white text-brand-dark hover:bg-subtle"
+          }`}
+        >
+          Pilih Plan {plan.code} &amp; Split Bill
+        </button>
+      </article>
+    );
+  };
+
+  return (
+    <>
+      <div className="space-y-4 pb-8">
+        <header className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h1 className="font-display text-2xl font-bold text-ink sm:text-[26px]">
+              {stage === "saved"
+                ? "Your Trips: Aktif & Opsi Tersisa"
+                : stage === "search"
+                  ? "Search Destinasi & Kebutuhan"
+                  : stage === "compare"
+                    ? `Bandingkan 3 Opsi Paket ${city.name}`
+                    : `Rincian Akhir & Split Bill (Plan ${selectedPlanCode})`}
+            </h1>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {stage !== "saved" && state.activeTrip ? (
+              <button
+                type="button"
+                onClick={() => setStage("saved")}
+                className="inline-flex min-h-10 items-center rounded-full border border-border-soft bg-white px-4 text-xs font-bold text-ink hover:bg-subtle"
+              >
+                Lihat Trip Aktif
+              </button>
+            ) : null}
+            {stage === "saved" ? (
+              <button
+                type="button"
+                onClick={handleStartNewTrip}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-brand-dark px-5 text-xs font-bold text-white hover:bg-[#09367d]"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Buat Trip Baru
+              </button>
+            ) : null}
+          </div>
+        </header>
+
+        {statusMsg ? (
+          <div
+            role="status"
+            className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-[#E8F8F0] px-4 py-3 text-xs font-bold text-[#0F7B4D]"
+          >
+            <Check className="h-4 w-4" aria-hidden="true" />
+            {statusMsg}
+          </div>
+        ) : null}
+
+        {stage !== "saved" ? (
+          <nav aria-label="Tahapan perencanaan">
+            <ol className="flex flex-wrap items-center gap-2 text-xs">
+              {[
+                { key: "search", label: "1. Search & Kebutuhan" },
+                { key: "compare", label: "2. Compare Plan A/B/C" },
+                { key: "split", label: "3. Rincian Akhir & Split Bill" },
+              ].map((step) => {
+                const active = stage === step.key;
+                const enabled =
+                  step.key === "search" || generatedPlans.length > 0;
+                return (
+                  <li key={step.key}>
+                    <button
+                      type="button"
+                      disabled={!enabled}
+                      aria-current={active ? "step" : undefined}
+                      onClick={() => setStage(step.key as TripStage)}
+                      className={`min-h-9 rounded-full px-4 font-bold transition-colors ${
+                        active
+                          ? "bg-brand-dark text-white"
+                          : enabled
+                            ? "bg-subtle text-brand-dark hover:bg-brand-light/50"
+                            : "bg-canvas text-ink-muted"
+                      }`}
+                    >
+                      {step.label}
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
+          </nav>
+        ) : null}
+
+        {/* STAGE 04D: Saved Active Trip & Remaining Plans */}
+        {stage === "saved" && state.activeTrip ? (() => {
+          const activeTrip = state.activeTrip;
+          const activeCity = resolveCity(activeTrip.params.cityId);
+          const currentPlan =
+            activeTrip.plans.find((p) => p.code === activeTrip.activePlanCode) ??
+            activeTrip.plans[0];
+          const remainingPlans = activeTrip.plans.filter(
+            (p) => p.code !== currentPlan.code,
+          );
+
+          return (
+            <div className="space-y-5">
+              <section className="overflow-hidden rounded-[20px] border border-brand-dark bg-white">
+                <div className="grid grid-cols-1 md:grid-cols-12">
+                  <div className="relative h-52 md:col-span-4 md:h-auto">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={activeCity.heroImage}
+                      alt={activeCity.name}
+                      width={480}
+                      height={320}
+                      className="h-full w-full object-cover"
+                    />
+                    <span className="absolute left-3.5 top-3.5 rounded-full bg-brand-dark px-3 py-1 text-[11px] font-bold text-white">
+                      Aktif di Dashboard
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col justify-between gap-4 p-5 md:col-span-8">
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="font-display text-xl font-bold text-ink">
+                          {activeCity.name} - {currentPlan.title}
+                        </h2>
+                        <span className="font-display text-xl font-bold text-brand-dark">
+                          {formatRupiah(currentPlan.breakdown.grandTotal)}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-sm text-ink-muted">
+                        {formatDateRangeId(
+                          currentPlan.departureDate,
+                          currentPlan.totalDays,
+                        )}{" "}
+                        · {currentPlan.memberCount} anggota · {currentPlan.hotel.name} ·{" "}
+                        {currentPlan.transport.name}
+                      </p>
+
+                      {currentPlan.destinations.some((d) => d.optionalRental) ? (
+                        <div className="mt-3.5 flex flex-wrap gap-2">
+                          {currentPlan.destinations
+                            .filter((d) => d.optionalRental)
+                            .map((d) => {
+                              const checked =
+                                currentPlan.selectedRentalDestinationIds.includes(d.id);
+                              return (
+                                <label
+                                  key={d.id}
+                                  className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border border-border-soft bg-canvas px-3 text-xs font-semibold text-ink"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => {
+                                      const next = checked
+                                        ? currentPlan.selectedRentalDestinationIds.filter(
+                                            (id) => id !== d.id,
+                                          )
+                                        : [
+                                            ...currentPlan.selectedRentalDestinationIds,
+                                            d.id,
+                                          ];
+                                      updateActivePlanRentals(currentPlan.code, next);
+                                      notify("Sewa kendaraan opsional diperbarui.");
+                                    }}
+                                    className="h-4 w-4 accent-brand-dark"
+                                  />
+                                  {d.optionalRental?.label} (opsional)
+                                </label>
+                              );
+                            })}
+                        </div>
+                      ) : null}
+                    </div>
+
+                    <div className="flex flex-wrap gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => router.push("/dashboard")}
+                        className="inline-flex min-h-11 items-center rounded-xl bg-brand-dark px-5 text-sm font-bold text-white hover:bg-[#09367d]"
+                      >
+                        Buka di Dashboard
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleStartNewTrip}
+                        className="inline-flex min-h-11 items-center rounded-xl border border-border-soft bg-white px-5 text-sm font-bold text-ink hover:bg-subtle"
+                      >
+                        Buat Trip Baru
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section className="space-y-3">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-ink">
+                    Opsi Plan Lain yang Masih Tersimpan
+                  </h2>
+                  <p className="text-xs text-ink-muted">
+                    Aktifkan salah satu opsi sisa perbandingan jika ingin mengganti
+                    rencana tanpa mengulang dari awal.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  {remainingPlans.map((rp) => (
+                    <article
+                      key={rp.code}
+                      className="tw-card flex flex-col justify-between gap-4 rounded-[20px] p-5"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="rounded-full bg-subtle px-3 py-1 text-[11px] font-bold text-brand-dark">
+                            {rp.focusLabel}
+                          </span>
+                          <span
+                            className={`text-xs font-bold ${
+                              rp.breakdown.isWithinBudget
+                                ? "text-[#0F7B4D]"
+                                : "text-red-700"
+                            }`}
+                          >
+                            {rp.breakdown.isWithinBudget ? "Sisa" : "Lebih"}{" "}
+                            {formatRupiah(Math.abs(rp.breakdown.remainingBudget))}
+                          </span>
+                        </div>
+                        <h3 className="font-display mt-3 text-lg font-bold text-ink">
+                          {rp.title}
+                        </h3>
+                        <p className="mt-1 text-xs text-ink-muted">
+                          {rp.hotel.name} · {rp.transport.name} ·{" "}
+                          {rp.destinations.length} destinasi wisata
+                        </p>
+                        <p className="mt-2.5 font-display text-xl font-bold text-brand-dark">
+                          {formatRupiah(rp.breakdown.grandTotal)}{" "}
+                          <span className="text-xs font-medium text-ink-muted">
+                            ({formatRupiah(rp.breakdown.perPerson)} / org)
+                          </span>
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          switchActivePlan(rp.code);
+                          notify(`Plan ${rp.code} sekarang aktif di Dashboard.`);
+                        }}
+                        className="inline-flex min-h-11 w-full items-center justify-center rounded-xl border border-brand-dark bg-white px-4 text-xs font-bold text-brand-dark transition-colors hover:bg-subtle"
+                      >
+                        Aktifkan Plan {rp.code} di Dashboard
+                      </button>
+                    </article>
+                  ))}
+                </div>
+              </section>
+            </div>
+          );
+        })() : null}
+
+        {/* STAGE 04A: Search & Kebutuhan */}
+        {stage === "search" ? (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            <form
+              onSubmit={handleGeneratePlans}
+              className="tw-card space-y-5 rounded-[20px] p-5 sm:p-6 lg:col-span-8"
+            >
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <LocationSearchInput
+                  id="trip-city-search"
+                  label="Cari Kota / Destinasi Tujuan"
+                  valueLabel={city.name}
+                  placeholder="Ketik kota tujuan..."
+                  onSelect={handleLocationSelect}
+                />
+
+                <div>
+                  <label htmlFor="trip-date" className="mb-1.5 block text-xs font-bold text-ink">
+                    Tanggal Berangkat
+                  </label>
+                  <input
+                    id="trip-date"
+                    type="date"
+                    required
+                    value={params.departureDate}
+                    onChange={(e) =>
+                      setParams((p) => ({ ...p, departureDate: e.target.value }))
+                    }
+                    className="min-h-12 w-full rounded-xl border border-border-soft bg-white px-3.5 text-sm font-medium text-ink"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="trip-days" className="mb-1.5 block text-xs font-bold text-ink">
+                    Total Hari
+                  </label>
+                  <input
+                    id="trip-days"
+                    type="number"
+                    min={1}
+                    max={14}
+                    required
+                    value={params.totalDays}
+                    onChange={(e) =>
+                      setParams((p) => ({ ...p, totalDays: Number(e.target.value) }))
+                    }
+                    className="min-h-12 w-full rounded-xl border border-border-soft bg-white px-3.5 text-sm font-medium text-ink"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="trip-members" className="mb-1.5 block text-xs font-bold text-ink">
+                    Jumlah Anggota
+                  </label>
+                  <input
+                    id="trip-members"
+                    type="number"
+                    min={1}
+                    max={20}
+                    required
+                    value={params.memberCount}
+                    onChange={(e) =>
+                      setParams((p) => ({ ...p, memberCount: Number(e.target.value) }))
+                    }
+                    className="min-h-12 w-full rounded-xl border border-border-soft bg-white px-3.5 text-sm font-medium text-ink"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="trip-budget" className="mb-1.5 block text-xs font-bold text-ink">
+                  Estimasi Batas Budget Total (Rp)
+                </label>
+                <input
+                  id="trip-budget"
+                  type="number"
+                  min={200000}
+                  step={50000}
+                  required
+                  value={params.maxBudget}
+                  onChange={(e) =>
+                    setParams((p) => ({ ...p, maxBudget: Number(e.target.value) }))
+                  }
+                  className="min-h-12 w-full rounded-xl border border-border-soft bg-white px-3.5 text-sm font-semibold text-ink"
+                />
+              </div>
+
+              <fieldset>
+                <legend className="mb-2 flex items-center gap-1.5 text-xs font-bold text-ink">
+                  <MapPin className="h-3.5 w-3.5 text-brand-dark" aria-hidden="true" />
+                  Destinasi Wisata di {city.name} (pilih minimal 1)
+                </legend>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {cityDestinations.map((dest) => {
+                    const checked = params.selectedDestinationIds.includes(dest.id);
+                    return (
+                      <label
+                        key={dest.id}
+                        className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition-colors ${
+                          checked
+                            ? "border-brand-mid bg-subtle/60"
+                            : "border-border-soft bg-white hover:bg-canvas"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleDestination(dest.id)}
+                          className="mt-0.5 h-4 w-4 accent-brand-dark"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-bold text-ink">{dest.shortName}</p>
+                          <p className="text-xs text-ink-muted">
+                            {formatRupiah(dest.ticketPricePerPax)} / pax ·{" "}
+                            {dest.category}
+                          </p>
+                          {dest.optionalRental ? (
+                            <p className="mt-0.5 text-[11px] font-semibold text-brand-text">
+                              Tersedia {dest.optionalRental.label}
+                            </p>
+                          ) : null}
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </fieldset>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="pref-transport" className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-ink">
+                    <Car className="h-3.5 w-3.5 text-brand-dark" aria-hidden="true" />
+                    Preferensi Transport Plan A (Opsional)
+                  </label>
+                  <select
+                    id="pref-transport"
+                    value={params.preferredTransportId ?? ""}
+                    onChange={(e) =>
+                      setParams((p) => ({
+                        ...p,
+                        preferredTransportId: e.target.value || undefined,
+                      }))
+                    }
+                    className="min-h-12 w-full rounded-xl border border-border-soft bg-white px-3.5 text-sm text-ink"
+                  >
+                    <option value="">Otomatis oleh sistem</option>
+                    {cityTransports.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({formatRupiah(t.pricePerDayPerArmada)} / hari)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="pref-hotel" className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-ink">
+                    <Hotel className="h-3.5 w-3.5 text-brand-dark" aria-hidden="true" />
+                    Preferensi Hotel Plan A (Opsional)
+                  </label>
+                  <select
+                    id="pref-hotel"
+                    value={params.preferredHotelId ?? ""}
+                    onChange={(e) =>
+                      setParams((p) => ({
+                        ...p,
+                        preferredHotelId: e.target.value || undefined,
+                      }))
+                    }
+                    className="min-h-12 w-full rounded-xl border border-border-soft bg-white px-3.5 text-sm text-ink"
+                  >
+                    <option value="">Otomatis sesuai fasilitas</option>
+                    {cityHotels.map((h) => (
+                      <option key={h.id} value={h.id}>
+                        {h.name} ({formatRupiah(h.pricePerRoomPerNight)} / mlm)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <fieldset>
+                <legend className="mb-2 text-xs font-bold text-ink">
+                  Kebutuhan / Fasilitas Penginapan (Opsional)
+                </legend>
+                <div className="flex flex-wrap gap-2">
+                  {FACILITY_OPTIONS.map((opt) => {
+                    const checked = params.requiredFacilities.includes(opt.key);
+                    return (
+                      <label
+                        key={opt.key}
+                        className={`inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-lg border px-3.5 text-xs font-semibold transition-colors ${
+                          checked
+                            ? "border-brand-dark bg-brand-dark text-white"
+                            : "border-border-soft bg-white text-ink hover:bg-subtle"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleFacility(opt.key)}
+                          className="sr-only"
+                        />
+                        {checked ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : null}
+                        {opt.label}
+                      </label>
+                    );
+                  })}
+                </div>
+              </fieldset>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border-soft pt-5">
+                <button
+                  type="button"
+                  onClick={handleSaveDraft}
+                  className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border border-border-soft bg-white px-5 text-sm font-bold text-ink hover:bg-subtle"
+                >
+                  <Save className="h-4 w-4" aria-hidden="true" />
+                  Simpan sebagai Draft
+                </button>
+
+                <button
+                  type="submit"
+                  className="inline-flex min-h-12 flex-1 items-center justify-center rounded-xl bg-brand-dark px-6 text-sm font-bold text-white transition-colors hover:bg-[#09367d] sm:flex-none"
+                >
+                  Generate 3 Opsi Paket
+                </button>
+              </div>
+            </form>
+
+            <aside className="lg:col-span-4">
+              <div className="tw-card rounded-[20px] p-5">
+                <h2 className="font-display text-base font-bold text-ink">
+                  Draft Tersimpan ({state.drafts.length})
+                </h2>
+                <p className="mt-1 text-xs text-ink-muted">
+                  Rencana yang belum selesai bisa disimpan sementara atau dihapus.
+                </p>
+
+                {state.drafts.length === 0 ? (
+                  <p className="mt-4 rounded-xl bg-canvas p-4 text-xs text-ink-muted">
+                    Belum ada draft tersimpan. Klik <strong>Simpan sebagai Draft</strong>{" "}
+                    jika kamu ingin melanjutkan nanti.
+                  </p>
+                ) : (
+                  <ul className="mt-4 space-y-2.5">
+                    {state.drafts.map((d) => (
+                      <li
+                        key={d.id}
+                        className="rounded-xl border border-border-soft bg-canvas p-3.5"
+                      >
+                        <p className="flex items-center gap-1.5 text-sm font-bold text-ink">
+                          <FileText className="h-3.5 w-3.5 text-brand-dark" aria-hidden="true" />
+                          {d.label}
+                        </p>
+                        <p className="mt-1 text-xs text-ink-muted">
+                          Maks {formatRupiah(d.params.maxBudget)} ·{" "}
+                          {formatDateRangeId(d.params.departureDate, d.params.totalDays)}
+                        </p>
+                        <div className="mt-3 flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleResumeDraft(d.id)}
+                            className="inline-flex min-h-10 flex-1 items-center justify-center rounded-lg bg-subtle px-3 text-xs font-bold text-brand-dark hover:bg-brand-light/50"
+                          >
+                            Lanjutkan
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteDraftId(d.id)}
+                            aria-label={`Hapus ${d.label}`}
+                            className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-border-soft bg-white text-red-700 hover:bg-red-50"
+                          >
+                            <Trash2 className="h-4 w-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </aside>
+          </div>
+        ) : null}
+
+        {/* STAGE 04B: 3-Plan Compare */}
+        {stage === "compare" && generatedPlans.length > 0 ? (
+          <div className="space-y-4">
+            <div className="tw-card flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-xs">
+              <p className="font-semibold text-ink">
+                Tujuan: <strong className="text-brand-dark">{city.name}</strong> ·{" "}
+                {formatDateRangeId(params.departureDate, params.totalDays)} ·{" "}
+                {params.memberCount} anggota · Maks {formatRupiah(params.maxBudget)}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setStage("search")}
+                  className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-border-soft bg-white px-3.5 font-bold text-ink hover:bg-subtle"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  Ubah Pencarian
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveDraft}
+                  className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-subtle px-3.5 font-bold text-brand-dark hover:bg-brand-light/40"
+                >
+                  <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                  Simpan Draft
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 lg:hidden">
+              {generatedPlans.map((p) => (
+                <button
+                  key={p.code}
+                  type="button"
+                  onClick={() => setMobilePlanTab(p.code)}
+                  className={`min-h-11 rounded-xl text-xs font-bold transition-colors ${
+                    mobilePlanTab === p.code
+                      ? "bg-brand-dark text-white"
+                      : "border border-border-soft bg-white text-ink-muted"
+                  }`}
+                >
+                  Plan {p.code}
+                </button>
+              ))}
+            </div>
+
+            <div className="lg:hidden">
+              {renderPlanCard(
+                generatedPlans.find((p) => p.code === mobilePlanTab) ??
+                  generatedPlans[0],
+              )}
+            </div>
+
+            <div className="hidden grid-cols-3 gap-4 lg:grid">
+              {generatedPlans.map((plan) => renderPlanCard(plan))}
+            </div>
+          </div>
+        ) : null}
+
+        {/* STAGE 04C: Final Summary & Split Bill */}
+        {stage === "split" && chosenPlan ? (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            <section className="tw-card rounded-[20px] p-5 lg:col-span-4">
+              <span className="rounded-full bg-brand-dark px-3 py-1 text-[11px] font-bold text-white">
+                Plan {chosenPlan.code} Dipilih
+              </span>
+              <h2 className="font-display mt-3 text-xl font-bold text-ink">
+                {city.name} - {chosenPlan.hotel.name}
+              </h2>
+              <p className="mt-1 text-xs text-ink-muted">
+                {formatDateRangeId(chosenPlan.departureDate, chosenPlan.totalDays)} ·{" "}
+                {chosenPlan.transport.name}
+              </p>
+
+              <dl className="mt-4 space-y-2 border-t border-border-soft pt-4 text-xs">
+                <div className="flex justify-between">
+                  <dt className="text-ink-muted">Hotel</dt>
+                  <dd className="font-bold text-ink">
+                    {formatRupiah(chosenPlan.breakdown.hotelTotal)}
+                  </dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-ink-muted">Transportasi</dt>
+                  <dd className="font-bold text-ink">
+                    {formatRupiah(chosenPlan.breakdown.transportTotal)}
+                  </dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-ink-muted">Wisata</dt>
+                  <dd className="font-bold text-ink">
+                    {formatRupiah(chosenPlan.breakdown.destinationsTotal)}
+                  </dd>
+                </div>
+                {chosenPlan.breakdown.rentalsTotal > 0 ? (
+                  <div className="flex justify-between text-brand-dark">
+                    <dt className="font-semibold">Sewa Kendaraan Opsional</dt>
+                    <dd className="font-bold">
+                      {formatRupiah(chosenPlan.breakdown.rentalsTotal)}
+                    </dd>
+                  </div>
+                ) : null}
+                <div className="flex justify-between">
+                  <dt className="text-ink-muted">Estimasi Makan</dt>
+                  <dd className="font-bold text-ink">
+                    {formatRupiah(chosenPlan.breakdown.mealsTotal)}
+                  </dd>
+                </div>
+                <div className="flex justify-between border-t border-border-soft pt-2.5 text-sm font-bold text-brand-dark">
+                  <dt>Total Akhir</dt>
+                  <dd>{formatRupiah(chosenPlan.breakdown.grandTotal)}</dd>
+                </div>
+              </dl>
+
+              <p className="mt-4 rounded-xl bg-subtle/60 p-3 text-[11px] leading-relaxed text-brand-dark">
+                Dua opsi plan lainnya tetap tersimpan di halaman{" "}
+                <strong>Your Trips</strong> jika sewaktu-waktu ingin dibandingkan lagi.
+              </p>
+
+              <button
+                type="button"
+                onClick={() => setStage("compare")}
+                className="mt-4 inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl border border-border-soft bg-white text-xs font-bold text-ink hover:bg-subtle"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                Ganti Pilihan Plan
+              </button>
+            </section>
+
+            <section className="tw-card rounded-[20px] p-5 lg:col-span-8">
+              <div className="mb-4">
+                <h2 className="font-display text-lg font-bold text-ink">
+                  Fitur Split Bill (Patungan Anggota)
+                </h2>
+                <p className="mt-1 text-xs text-ink-muted">
+                  Output total pengeluaran masing-masing anggota dihitung otomatis atau
+                  disesuaikan manual.
+                </p>
+              </div>
+
+              <SplitBillEditor
+                grandTotal={chosenPlan.breakdown.grandTotal}
+                tripLabel={`${city.name} (Plan ${chosenPlan.code})`}
+                value={splitBillDraft}
+                onChange={setSplitBillDraft}
+              />
+
+              <div className="mt-6 flex flex-wrap justify-end gap-3 border-t border-border-soft pt-5">
+                <button
+                  type="button"
+                  onClick={handleSaveDraft}
+                  className="inline-flex min-h-12 items-center justify-center rounded-xl border border-border-soft bg-white px-5 text-sm font-bold text-ink hover:bg-subtle"
+                >
+                  Simpan Draft
+                </button>
+                <button
+                  type="button"
+                  onClick={handleActivateTrip}
+                  className="inline-flex min-h-12 items-center justify-center rounded-xl bg-brand-dark px-6 text-sm font-bold text-white hover:bg-[#09367d]"
+                >
+                  Konfirmasi &amp; Aktifkan di Dashboard
+                </button>
+              </div>
+            </section>
+          </div>
+        ) : null}
+      </div>
+
+      <ConfirmDialog
+        open={Boolean(deleteDraftId)}
+        title="Hapus Draft Ini?"
+        description="Draft rencana perjalanan yang dihapus tidak bisa dikembalikan."
+        confirmLabel="Hapus Draft"
+        variant="danger"
+        onConfirm={() => {
+          if (deleteDraftId) {
+            deleteDraft(deleteDraftId);
+            notify("Draft berhasil dihapus.");
+          }
+        }}
+        onClose={() => setDeleteDraftId(null)}
+      />
+    </>
+  );
+}
